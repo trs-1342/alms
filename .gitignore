@@ -49,3 +49,4 @@ test/
 
 .directory
 *.kate-swp
+.venv-trs/
