@@ -676,10 +676,11 @@ def _cmd_cache(args, token: str):
             return
         print(s["fetching"])
         results = _cache.fetch_all(session, token)
-        ok = sum(1 for v in results.values() if v)
+        ok = sum(1 for v in results.values() if v is not False)
         for k, success in results.items():
-            icon = "✅" if success else "❌"
-            print(f"  {icon} {_cache.get_label(k)}")
+            icon = "✅" if success else ("➖" if success is None else "❌")
+            ek = "  (OBİS'te henüz açıklanmamış)" if success is None else ""
+            print(f"  {icon} {_cache.get_label(k)}{ek}")
         print(f"\n" + s["saved"].format(ok=ok, total=len(results)))
         return
 

@@ -193,16 +193,23 @@ def get_session_silent() -> "requests.Session | None":
 # ── Sınav tarihleri ───────────────────────────────────────────────────────────
 
 def get_sinav_tarihleri(session: requests.Session) -> list[dict]:
+    return sinav_sayfasi(session)[0]
+
+def sinav_sayfasi(session: requests.Session) -> tuple[list[dict], bool]:
+    """Döner: (sınavlar, açıklanmadı_mı). OBİS "SINAV TARİHİ BULUNAMADI" derse
+    hata değil: tarihler henüz girilmemiş demektir → ([], True)."""
     try:
         r = session.get(f"{OBIS_BASE}/Sinav_Tarihlerim.aspx", timeout=10)
         r.raise_for_status()
     except requests.RequestException as e:
         print(f"⚠  Sınav tarihleri alınamadı: {e}")
-        return []
+        return [], False
     soup = BeautifulSoup(r.text, "html.parser")
     table = soup.find("table", {"id": "grdTanim"})
     if not table:
-        return []
+        hata = soup.find(id="tblHata")
+        bos = bool(hata and "BULUNAMADI" in hata.get_text(" ", strip=True).upper())
+        return [], bos
     results = []
     for row in table.find_all("tr")[1:]:
         cells = [td.get_text(strip=True) for td in row.find_all("td")]
@@ -219,7 +226,7 @@ def get_sinav_tarihleri(session: requests.Session) -> list[dict]:
             "yer":   cells[7] if len(cells) > 7 else "",
             "date":  _parse_tarih(cells[4]),
         })
-    return results
+    return results, False
 
 def print_sinav_tarihleri(sinavlar: list[dict]):
     if not sinavlar:
@@ -291,12 +298,12 @@ def get_notlar(session: requests.Session) -> list[dict]:
     sinif_list = soup.find("table", {"id": "dtList_Sinif"})
     if not sinif_list:
         return []
-    for idx, td in enumerate(sinif_list.find_all("td", recursive=False)):
-        baslik_el = td.find(id=lambda x: x and "lblBASLIK" in x)
-        if not baslik_el:
-            continue
+    # Her dönem: dtList_Sinif_lblBASLIK_N başlığı + dtList_Sinif_grdTanim_N tablosu.
+    # (Eski kod tablonun doğrudan td çocuklarını arıyordu; OBİS tr içine aldı → 0 dönem.)
+    for baslik_el in sinif_list.find_all(id=re.compile(r"lblBASLIK_\d+$")):
+        idx = re.search(r"_(\d+)$", baslik_el["id"]).group(1)
         donem_adi = baslik_el.get_text(strip=True)
-        tablo = td.find("table", {"id": lambda x: x and f"grdTanim_{idx}" in str(x)})
+        tablo = soup.find("table", {"id": f"dtList_Sinif_grdTanim_{idx}"})
         if not tablo:
             continue
         dersler = []

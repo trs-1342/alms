@@ -1794,11 +1794,12 @@ def screen_cache(token: str):
                 continue
             print(f"  {dim(_t('cache_fetching'))}\n")
             results = _cache.fetch_all(session, token)
-            ok = sum(1 for v in results.values() if v)
+            ok = sum(1 for v in results.values() if v is not False)
             total = len(results)
             for k, success in results.items():
-                icon = green("✅") if success else red("❌")
-                print(f"  {icon} {_cache.get_label(k)}")
+                icon = green("✅") if success else (dim("➖") if success is None else red("❌"))
+                ek = dim("  (OBİS'te henüz açıklanmamış)") if success is None else ""
+                print(f"  {icon} {_cache.get_label(k)}{ek}")
             print(f"\n  {bold(f'{ok}/{total}')} {_t('cache_done')}")
             pause()
 

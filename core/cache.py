@@ -180,7 +180,18 @@ def fetch_all(session, token: str | None = None) -> dict[str, bool]:
             results[key] = False
 
     if session:
-        _try("sinav",       get_sinav_tarihleri, session)
+        # sınav: OBİS "tarih bulunamadı" derse hata değil → None (açıklanmadı)
+        try:
+            from core.obis import sinav_sayfasi
+            sinavlar, aciklanmadi = sinav_sayfasi(session)
+            if sinavlar:
+                save("sinav", sinavlar); results["sinav"] = True
+            elif aciklanmadi:
+                save("sinav", []); results["sinav"] = None
+            else:
+                results["sinav"] = False
+        except Exception:
+            results["sinav"] = False
         _try("notlar",      get_notlar,          session)
         _try("transkript",  get_transkript,       session)
         _try("program",     get_ders_programi,    session)
