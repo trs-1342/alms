@@ -716,13 +716,91 @@ def get_lms_session(alms_token: str | None = None) -> requests.Session | None:
         pass
     return None
 
-def get_lms_duyurular(alms_token: str) -> list[dict]:
+def _html_metin(govde: str) -> str:
+    """Duyuru gövdesindeki HTML'i satırları koruyarak düz metne çevirir."""
+    if not govde:
+        return ""
+    soup = BeautifulSoup(govde, "html.parser")
+    for br in soup.find_all("br"):
+        br.replace_with("\n")
+    for blok in soup.find_all(["p", "div", "li", "h1", "h2", "h3", "h4", "tr"]):
+        blok.append("\n")
+    satirlar = [re.sub(r"[ \t\xa0]+", " ", s).strip() for s in soup.get_text().splitlines()]
+    return "\n".join(s for s in satirlar if s)
+
+
+# ALMS bağlam türleri (lms ön yüzündeki enum): 2 = genel/kurum, 8 = ders, 16 = şube
+_LMS_GENEL, _LMS_DERS, _LMS_SUBE = 2, 8, 16
+
+
+def _lms_duyuru_iste(alms_token: str, items: list[dict], state: int, take: int) -> list[dict]:
+    from core.api import API_BASE, _api_headers
+    r = requests.post(
+        f"{API_BASE}/api/announcement/announcements",
+        json={"items": items, "State": state, "Take": take, "Skip": 0,
+              "Address": "lms.gelisim.edu.tr", "Port": "3000"},
+        headers=_api_headers(alms_token), timeout=20,
+    )
+    r.raise_for_status()
+    d = r.json()
+    return d if isinstance(d, list) else (d.get("items") or [])
+
+
+def get_lms_duyurular(alms_token: str, aktif: bool = True, take: int = 50) -> list[dict]:
     """
-    LMS/ALMS duyuruları. ALMS web UI ile Bearer token birlikte çalışmıyor
-    (web UI cookie-based, API JWT-based), bu yüzden sessiz boş döner.
-    İleride ALMS API endpoint bulunursa buraya eklenir.
+    LMS/ALMS duyuruları (api/announcement/announcements, Bearer token).
+    Her ders ayrı sorgulanır ki duyurunun hangi dersten geldiği bilinsin
+    (API cevabında ders bilgisi yok), sonra kurum geneli eklenir.
+    aktif=True → yayında olanlar (State 1), False → arşiv dahil (State 2).
+    Okundu işaretlemez (markasread çağrılmaz).
     """
-    return []
+    from core.api import get_active_courses
+    state = 1 if aktif else 2
+    sonuc: dict[str, dict] = {}
+
+    def ekle(liste: list[dict], ders: str):
+        for a in liste:
+            kimlik = str(a.get("announcementId") or "")
+            if not kimlik or kimlik in sonuc:
+                continue
+            tarih = (a.get("createdDate") or a.get("startDate") or "")[:16].replace("T", " ")
+            sonuc[kimlik] = {
+                "id":      kimlik,
+                "baslik":  (a.get("subject") or "").strip() or "(başlıksız)",
+                "yazar":   (a.get("fromDisplayName") or "").strip(),
+                "tarih":   tarih,
+                "bitis":   (a.get("endDate") or "")[:10],
+                "icerik":  _html_metin(a.get("body") or ""),
+                "ders":    ders,
+                "okundu":  bool(a.get("isRead")),
+            }
+
+    try:
+        dersler = get_active_courses(alms_token)
+    except requests.RequestException as e:
+        print(f"⚠  LMS ders listesi alınamadı: {e}")
+        dersler = []
+
+    for c in dersler:
+        items = []
+        if c.get("classId"):
+            items.append({"ContextId": c["classId"], "ContextType": _LMS_SUBE})
+        if c.get("courseId"):
+            items.append({"ContextId": c["courseId"], "ContextType": _LMS_DERS})
+        if not items:
+            continue
+        ad = c.get("courseCode") or (c.get("name") or "").strip()
+        try:
+            ekle(_lms_duyuru_iste(alms_token, items, state, take), ad)
+        except (requests.RequestException, ValueError) as e:
+            print(f"⚠  {ad} duyuruları alınamadı: {e}")
+
+    try:
+        ekle(_lms_duyuru_iste(alms_token, [{"ContextId": -1, "ContextType": _LMS_GENEL}], state, take), "genel")
+    except (requests.RequestException, ValueError) as e:
+        print(f"⚠  Genel LMS duyuruları alınamadı: {e}")
+
+    return sorted(sonuc.values(), key=lambda d: d["tarih"], reverse=True)
 
 def get_lms_zaman_cizelgesi(alms_token: str) -> list[dict]:
     """
@@ -768,6 +846,29 @@ def get_lms_zaman_cizelgesi(alms_token: str) -> list[dict]:
 
 # ── Birleşik duyuru ekranı ────────────────────────────────────────────────────
 
+def print_lms_duyurular(lms: list[dict], limit: int | None = None, satir: int = 8):
+    import textwrap
+    print(f"  {_BOLD}{_C.CYAN}── LMS Duyuruları ──{_RESET}")
+    if not lms:
+        print("  Duyuru yok.")
+        print()
+        return
+    for i, d in enumerate(lms[:limit] if limit else lms, 1):
+        yeni = f"{_C.RED}● {_RESET}" if not d.get("okundu") else ""
+        ders = f"{_DIM}[{d['ders']}]{_RESET} " if d.get("ders") else ""
+        print()
+        print(f"  {_C.YELLOW}{_BOLD}{i}.{_RESET} {yeni}{ders}{_BOLD}{d['baslik'][:75]}{_RESET}")
+        meta = [m for m in (d.get("yazar"), d.get("tarih")) if m]
+        if meta:
+            print(f"     {_DIM}{' · '.join(meta)}{_RESET}")
+        sarili = [w for s in (d.get("icerik") or "").splitlines()
+                  for w in textwrap.wrap(s, width=72)]
+        for w in sarili[:satir]:
+            print(f"     {w}")
+        if len(sarili) > satir:
+            print(f"     {_DIM}…{_RESET}")
+    print()
+
 def print_duyurular(obis: list[dict], lms: list[dict]):
     import textwrap
     print()
@@ -776,12 +877,7 @@ def print_duyurular(obis: list[dict], lms: list[dict]):
         return
 
     if lms:
-        print(f"  {_BOLD}{_C.CYAN}── LMS Duyuruları ──{_RESET}")
-        for i, d in enumerate(lms[:5], 1):
-            print(f"  {_C.YELLOW}{i}.{_RESET} {_BOLD}{d['baslik'][:70]}{_RESET}")
-            if d.get("yazar"):
-                print(f"     {_DIM}{d['yazar']}  ·  {d.get('tarih','')}{_RESET}")
-        print()
+        print_lms_duyurular(lms, limit=10)
 
     if obis:
         print(f"  {_BOLD}{_C.CYAN}── OBİS Duyuruları ──{_RESET}")

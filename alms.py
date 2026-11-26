@@ -34,6 +34,10 @@ alms.py — ALMS İndirici Ana Giriş Noktası
   alms obis duyurular             → OBİS + LMS duyurular
   alms takvim                     → LMS zaman çizelgesi (ödev/sınav)
   alms duyurular                  → kısayol: duyurular ekranı
+  alms lms                        → LMS duyuruları (ders ders, tam metin)
+  alms lms --yeni                 → yalnız daha önce gösterilmeyenler (bot/köprü için)
+  alms lms --json                 → JSON çıktı (wp/tg köprüsü için)
+  alms lms --hepsi                → süresi bitmiş duyurular dahil
   alms transkript                 → kısayol: transkript ekranı
   alms program                    → kısayol: ders programı ekranı
   alms devamsizlik                → kısayol: devamsızlık durumu
@@ -253,6 +257,9 @@ _CMD_ALIASES: dict[str, str] = {
     "exams":          "sinav",
     "transcript":     "transkript",
     "announcements":  "duyurular",
+    "lms":            "lms-duyuru",
+    "lms-duyurular":  "lms-duyuru",
+    "lms-announcements": "lms-duyuru",
     "calendar":       "takvim",
     "topics":         "konular",
     "update-check":   "update",
@@ -275,6 +282,7 @@ _CANONICAL_COMMANDS = frozenset([
     "status", "stats", "log", "export", "logout", "config", "obis",
     "update", "transkript", "program", "duyurular", "takvim",
     "devamsizlik", "notlar", "sinav", "konular", "cache", "notify-check",
+    "lms-duyuru",
 ])
 
 
@@ -370,6 +378,10 @@ def build_parser() -> _BilingualParser:
                    help="Virgülle ayrılmış ders kodları  |  --courses / --dersler")
     p.add_argument("--week", "--hafta", dest="week", type=int, metavar="N",
                    help="Sadece N. haftayı indir  |  --week / --hafta")
+    p.add_argument("--json", dest="json", action="store_true",
+                   help="lms: JSON çıktı")
+    p.add_argument("--yeni", "--new", dest="yeni", action="store_true",
+                   help="lms: yalnız daha önce gösterilmemiş duyurular")
     p.add_argument("--all", "--hepsi", dest="all", action="store_true",
                    help="Daha önce indirilenler dahil tümünü indir  |  --all / --hepsi")
     p.add_argument("--force", "--zorla", dest="force", action="store_true",
@@ -703,6 +715,33 @@ def _cmd_cache(args, token: str):
     print(f"  {s['hint_clear']}\n")
 
 
+def cmd_lms_duyuru(token: str, args):
+    """LMS duyuruları. --yeni: görülenler CONFIG_DIR/lms_duyuru_gorulen.json'da tutulur."""
+    import json as _json
+    from core.obis import get_lms_duyurular, print_lms_duyurular
+    from utils.paths import CONFIG_DIR, ensure_secure_dir
+    duyurular = get_lms_duyurular(token, aktif=not getattr(args, "all", False))
+    if getattr(args, "yeni", False):
+        yol = CONFIG_DIR / "lms_duyuru_gorulen.json"
+        try:
+            gorulen = set(_json.loads(yol.read_text()))
+        except (OSError, ValueError):
+            gorulen = set()
+        duyurular = [d for d in duyurular if d["id"] not in gorulen]
+        if duyurular:
+            ensure_secure_dir(CONFIG_DIR)
+            gecici = yol.with_suffix(".tmp")
+            gecici.write_text(_json.dumps(sorted(gorulen | {d["id"] for d in duyurular})))
+            gecici.chmod(0o600)
+            gecici.replace(yol)
+    if getattr(args, "json", False):
+        print(_json.dumps(duyurular, ensure_ascii=False, indent=1))
+    elif duyurular:
+        print_lms_duyurular(duyurular)
+    else:
+        print("  Yeni LMS duyurusu yok." if getattr(args, "yeni", False) else "  LMS duyurusu yok.")
+
+
 def cmd_obis(args):
     from core.obis import obis_main
     # --sinav → subcommand="sinav" olarak çevir
@@ -873,6 +912,8 @@ def main():
             obis_d = get_obis_duyurular(s) if s else []
             lms_d  = get_lms_duyurular(token) if token else []
             print_duyurular(obis_d, lms_d)
+        elif args.command == "lms-duyuru":
+            cmd_lms_duyuru(token, args)
         elif args.command == "takvim":
             from core.obis import get_lms_zaman_cizelgesi, print_zaman_cizelgesi
             print_zaman_cizelgesi(get_lms_zaman_cizelgesi(token))
